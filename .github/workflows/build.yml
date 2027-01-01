@@ -1,19 +1,31 @@
 name: build
 on: [push, workflow_dispatch]
+defaults:
+  run:
+    shell: bash
 jobs:
   switch:
     runs-on: ubuntu-latest
     container: devkitpro/devkita64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: (command -v python3 || (apt-get update && apt-get install -y python3)) && dkp-pacman -S --needed --noconfirm switch-sdl2 switch-sdl2_ttf && make -C switch
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with: { name: switch, path: switch/botwmp.nro }
   wiiu:
     runs-on: ubuntu-latest
     container: devkitpro/devkitppc
     steps:
-      - uses: actions/checkout@v4
-      - run: (command -v python3 || (apt-get update && apt-get install -y python3)) && dkp-pacman -S --needed --noconfirm wut-tools wut wiiu-sdl2 wiiu-sdl2_ttf && make -C wiiu
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v5
+      - name: Outils
+        run: |
+          (command -v python3 && command -v pkg-config) || (apt-get update && apt-get install -y python3 pkg-config)
+          dkp-pacman -Syu --needed --noconfirm wiiu-dev wiiu-sdl2 wiiu-sdl2_ttf
+      - name: Compilation
+        run: |
+          make -C wiiu 2>&1 | tee build.log || {
+            grep -E "error|Error|undefined|not found|No such" build.log | head -8 | while read -r l; do echo "::error::$l"; done
+            exit 1
+          }
+      - uses: actions/upload-artifact@v6
         with: { name: wiiu, path: "wiiu/botwmp.*" }
