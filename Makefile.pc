@@ -1,0 +1,4 @@
+SRC := common/ui.cpp common/network.cpp common/config.cpp common/mods.cpp
+build/pc/botwmp: $(SRC) common/*.hpp pc/platform_pc.cpp
+	mkdir -p build/pc && python3 scripts/font.py assets/fonts/DejaVuSans.ttf build/pc/font.h
+	$(CXX) -std=c++17 -O2 -Wall -Icommon -Ibuild/pc `pkg-config --cflags sdl2 SDL2_ttf` $(SRC) pc/platform_pc.cpp -o $@ `pkg-config --libs sdl2 SDL2_ttf` -pthread
