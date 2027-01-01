@@ -11,6 +11,6 @@ build/font.h:
 botwmp.elf: build/font.h $(SRC) ../common/*.hpp
 	$(CXX) $(CXXFLAGS) $(SRC) $(RPXSPECS) $(MACHDEP) -o $@ -L$(WUT_ROOT)/lib `$(PKG) --libs SDL2_ttf sdl2` -lwut
 botwmp.rpx: botwmp.elf
-	elf2rpl --rpx $< $@
+	elf2rpl $< $@
 clean:
 	rm -rf build botwmp.*
