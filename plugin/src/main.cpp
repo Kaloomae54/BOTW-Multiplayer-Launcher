@@ -16,7 +16,7 @@
 
 WUPS_PLUGIN_NAME("BOTWMP test vie");
 WUPS_PLUGIN_DESCRIPTION("Cherche la vie de Link et l'ecrit sur la carte SD");
-WUPS_PLUGIN_VERSION("0.10");
+WUPS_PLUGIN_VERSION("0.11");
 WUPS_PLUGIN_AUTHOR("BOTWMP");
 WUPS_PLUGIN_LICENSE("Test prive");
 WUPS_USE_WUT_DEVOPTAB();
@@ -45,6 +45,20 @@ static int animType(const uint32_t* w) {
 static int shifted(const uint32_t* w) {
   for (int k = 1; k < 4; ++k) if (((w[0] << (8 * k)) | (w[1] >> (32 - 8 * k))) == 0x8AB9466F) return k;
   return 0;
+}
+// Equipement (EquippedItems.h des sources MilkBar) : e = type d'arme, epee, bouclier, arc, tete, torse, jambes
+static int digits3(const char* s) { int v = 0; for (int i = 0; i < 3; ++i) { if (s[i] < '0' || s[i] > '9') return -1; v = v * 10 + s[i] - '0'; } return v; }
+static void addItem(const char* name, int* e) {
+  size_t len = strlen(name);
+  if (!strncmp(name, "Weapon_", 7) && len >= 3) {
+    int n = digits3(name + len - 3); if (n < 0) return;
+    if (strstr(name, "Shield")) e[2] = n;
+    else if (strstr(name, "Bow")) e[3] = n;
+    else { e[0] = strstr(name, "Lsword") ? 2 : strstr(name, "Sword") ? 1 : strstr(name, "Spear") ? 3 : 0; e[1] = n; }
+  } else if (!strncmp(name, "Armor_", 6) && len >= 9) {
+    int n = digits3(name + 6); if (n < 0) n = 0;
+    if (strstr(name, "Head")) e[4] = n; else if (strstr(name, "Upper")) e[5] = n; else if (strstr(name, "Lower")) e[6] = n;
+  }
 }
 //MATCH-END
 
@@ -187,12 +201,41 @@ static bool readPosition(int np, float* f, float* rot) {
   }
   return false;
 }
+static const unsigned char *porch = nullptr, *equipped = nullptr;
+static bool readable(const unsigned char* p, uint32_t size) { return OSIsAddressValid((uintptr_t)p) && OSIsAddressValid((uintptr_t)p + size - 1); }
+static void scanInventory() {   // premiere correspondance de chaque identifiant, comme la DLL
+  const uint32_t PAGE = 0x20000; porch = equipped = nullptr;
+  for (uint32_t page = 0x10000000; page < 0x50000000 && !stop && !(porch && equipped); page += PAGE) {
+    if (!OSIsAddressValid(page) || !OSIsAddressValid(page + PAGE - 4)) continue;
+    const uint32_t* w = (const uint32_t*)(uintptr_t)page;
+    for (uint32_t i = 0; i < PAGE / 4 - 2; ++i) {
+      if (!porch && w[i] == 0x5F283289 && w[i + 2] == 0x5F283289) porch = (const unsigned char*)(w + i + 1);
+      if (!equipped && w[i] == 0x824892BE && w[i + 2] == 0x824892BE) equipped = (const unsigned char*)(w + i + 1);
+    }
+    if ((page & 0xFFFFF) == 0) OSSleepTicks(OSMillisecondsToTicks(1));
+  }
+}
+static bool readEquipment(int* e) {
+  if (!porch || !equipped || !readable(porch, 420 * 128) || !readable(equipped, 420 * 8)) return false;
+  static char list[200] = {0}; char found[200]; int len = 0, count = 0; found[0] = 0;
+  for (int k = 0; k < 7; ++k) e[k] = 0;
+  for (int i = 0; i < 420 && count < 12; ++i) {
+    int32_t flag; memcpy(&flag, equipped + i * 8, 4); if (flag != 1) continue;
+    char name[65];
+    for (int j = 0; j < 16; ++j) memcpy(name + 4 * j, porch + i * 128 + j * 8, 4);
+    name[64] = 0; addItem(name, e); ++count;
+    if (len < (int)sizeof found - 1) len += snprintf(found + len, sizeof found - len, " %s", name);
+  }
+  static int logs = 0;
+  if (strcmp(found, list) && logs < 40) { ++logs; snprintf(list, sizeof list, "%s", found); note("equipe :"); note(list); }
+  return true;
+}
 static int worker(int, const char**) {
   mkdir(DIR_, 0777);
-  note("--- jeu lance (v0.10) ---");
+  note("--- jeu lance (v0.11) ---");
   nap(60000);
   int link = openLink(); bool sendError = false;
-  char line[420]; int n = 0, np = 0, na = 0;
+  char line[480]; int n = 0, np = 0, na = 0;
   int64_t lastGood = 0, nextPos = 0, nextLife = 0, nextAnim = 0, nextLog = 0;
   uint32_t shown = 0; int logs = 0;
   while (!stop) {
@@ -216,11 +259,18 @@ static int worker(int, const char**) {
       nextAnim = OSTicksToMilliseconds(OSGetSystemTime()) + 120000; continue;
     }
     logChanges(na);
+    static int equip[7] = {0}; static int64_t nextInv = 0, nextRead = 0;
+    if (ok && (!porch || !equipped) && now >= nextInv) {
+      scanInventory(); snprintf(line, sizeof line, "inventaire : objets=%d equipes=%d", porch != nullptr, equipped != nullptr); note(line);
+      nextInv = OSTicksToMilliseconds(OSGetSystemTime()) + 120000; continue;
+    }
+    if (ok && now >= nextRead) { readEquipment(equip); nextRead = now + 500; }
     uint32_t anim = readAnimation(na);
     if (anim != shown && now >= nextLog && logs < 100) { shown = anim; ++logs; nextLog = now + 1000; snprintf(line, sizeof line, "animation = %08X", (unsigned)anim); note(line); }
     if (ok && link >= 0) {
-      int len = snprintf(line, sizeof line, "BOTWMP3 %d %u %.2f %.2f %.2f", hp, (unsigned)anim, f[0], f[1], f[2]);
+      int len = snprintf(line, sizeof line, "BOTWMP4 %d %u %.2f %.2f %.2f", hp, (unsigned)anim, f[0], f[1], f[2]);
       for (int j = 0; j < 16 && len < (int)sizeof line; ++j) len += snprintf(line + len, sizeof line - len, " %.5g", rot[j]);
+      for (int k = 0; k < 7 && len < (int)sizeof line; ++k) len += snprintf(line + len, sizeof line - len, " %d", equip[k]);
       if (len < (int)sizeof line && sendto(link, line, len, 0, (const sockaddr*)&pc, sizeof pc) != len && !sendError) { sendError = true; note("echec d'envoi"); }
     }
     OSSleepTicks(OSMillisecondsToTicks(33));   // environ 30 envois par seconde
