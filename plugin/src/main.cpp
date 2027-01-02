@@ -1,4 +1,4 @@
-// BOTWMP v0.4 - retrouve la vie tout seul grace aux valeurs fixes qui l'entourent (lecture seule).
+// BOTWMP v0.5 - retrouve la vie et la position tout seul grace aux valeurs fixes qui l'entourent (lecture seule).
 // Structures reperees par des essais sur Wii U (v208).
 #include <wups.h>
 #include <coreinit/memorymap.h>
@@ -7,11 +7,12 @@
 #include <coreinit/title.h>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <sys/stat.h>
 
 WUPS_PLUGIN_NAME("BOTWMP test vie");
 WUPS_PLUGIN_DESCRIPTION("Cherche la vie de Link et l'ecrit sur la carte SD");
-WUPS_PLUGIN_VERSION("0.4");
+WUPS_PLUGIN_VERSION("0.5");
 WUPS_PLUGIN_AUTHOR("BOTWMP");
 WUPS_PLUGIN_LICENSE("Test prive");
 WUPS_USE_WUT_DEVOPTAB();
@@ -25,6 +26,11 @@ static bool isType(const uint32_t* w, int t) {
   if (t == 1) return w[-2] == 0x1075CCE8 && w[-1] == 0x01000000 && w[1] >= 12 && w[1] <= 120;
   return w[3] == 0x1079A6C8 && w[-1] == 0x0000FFFF && w[-3] == 0x0001869F;
 }
+// Signature de position : CharacterClasses.cpp (MilkBarModding/MilkBarLauncher). Position = +0xD4
+static const int PSIG[46] = {0xFF,0xFF,0xFF,0xF1,0x3F,-1,-1,-1,0x80,0,-1,-1,0x11,-1,-1,-1,0x10,0xDF,-1,-1,0,0,0,1,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x3F,0x80};
+static int posScore(const unsigned char* p) { int n = 0; for (int i = 0; i < 46; ++i) if (PSIG[i] >= 0 && p[i] == PSIG[i]) ++n; return n; }
+static int posMax() { int n = 0; for (int v : PSIG) if (v >= 0) ++n; return n; }
+static bool posAnchor(const uint32_t* w) { return w[5] == 1 && w[6] == 1; }   // octets 20 à 27
 //MATCH-END
 
 #define DIR_ "fs:/vol/external01/wiiu/botwmp"
@@ -52,18 +58,63 @@ static int scan() {
   }
   return n;
 }
+struct Pos { const unsigned char* p; float last[3]; };
+static Pos pos[8];
+struct Near { const unsigned char* p; int score; };
+static void dump(const unsigned char* p, int sc) {
+  char line[220]; float f[3]; memcpy(f, p + 0xD4, 12);
+  int len = snprintf(line, sizeof line, "proche %08X %d/%d :", (unsigned)(uintptr_t)p, sc, posMax());
+  for (int i = 0; i < 46; ++i) len += snprintf(line + len, sizeof line - len, "%02X", p[i]);
+  snprintf(line + len, sizeof line - len, " xyz=%.1f %.1f %.1f", f[0], f[1], f[2]); note(line);
+}
+// Renvoie le nombre de correspondances exactes ; sinon note les plus proches
+static int scanPosition() {
+  const uint32_t PAGE = 0x20000; int n = 0; Near best[6] = {};
+  for (uint32_t page = 0x10000000; page < 0x50000000 && !stop && n < 8; page += PAGE) {
+    if (!OSIsAddressValid(page) || !OSIsAddressValid(page + PAGE - 4)) continue;
+    uint32_t limit = OSIsAddressValid(page + PAGE + 0xFC) ? PAGE : PAGE - 0x100;
+    for (uint32_t o = 0; o < limit && n < 8; o += 4) {
+      const unsigned char* p = (const unsigned char*)(uintptr_t)(page + o);
+      if (!posAnchor((const uint32_t*)p)) continue;
+      int sc = posScore(p);
+      if (sc == posMax()) pos[n++] = {p, {0, 0, 0}};
+      else if (sc >= posMax() * 3 / 4 && sc > best[5].score) {
+        int i = 5; while (i > 0 && best[i - 1].score < sc) { best[i] = best[i - 1]; --i; } best[i] = {p, sc};
+      }
+    }
+    if ((page & 0xFFFFF) == 0) OSSleepTicks(OSMillisecondsToTicks(1));
+  }
+  if (n == 0) for (auto& b : best) if (b.p) dump(b.p, b.score);
+  return n;
+}
+static int logged = 0;
+static void followPosition(int n) {
+  char line[128];
+  for (int i = 0; i < n && logged < 400; ++i) {
+    if (posScore(pos[i].p) != posMax()) continue;
+    float f[3]; memcpy(f, pos[i].p + 0xD4, 12);
+    float d = 0; for (int k = 0; k < 3; ++k) d += (f[k] - pos[i].last[k]) * (f[k] - pos[i].last[k]);
+    if (!(d > 0.25f)) continue;
+    memcpy(pos[i].last, f, 12); ++logged;
+    snprintf(line, sizeof line, "position %d %08X : x=%.1f y=%.1f z=%.1f", i + 1, (unsigned)(uintptr_t)pos[i].p, f[0], f[1], f[2]); note(line);
+  }
+}
 static int worker(int, const char**) {
   mkdir(DIR_, 0777);
-  note("--- jeu lance (v0.4) ---");
+  note("--- jeu lance (v0.5) ---"); logged = 0;
   pause(60000);
-  char line[128]; int n = 0, age = 0;
+  char line[128]; int n = 0, age = 0, np = 0, tries = 0;
   while (!stop) {
     if (n == 0 || age >= 60) {   // nouvelle recherche si rien trouve, ou toutes les 2 minutes
       int found = scan();
       if (found != n || n == 0) { snprintf(line, sizeof line, "recherche : %d structure(s)", found); note(line); }
       n = found; age = 0;
-      if (n == 0) { pause(20000); continue; }
+      if (n == 0 && np == 0 && tries >= 3) { pause(20000); continue; }
     }
+    if (np == 0 && tries < 3) {   // la recherche de position est tentée 3 fois au plus
+      np = scanPosition(); ++tries; snprintf(line, sizeof line, "position : %d correspondance(s)", np); note(line);
+    }
+    followPosition(np);
     for (int i = 0; i < n; ++i) {
       if (!isType(hits[i].w, hits[i].type)) continue;
       int32_t v = (int32_t)hits[i].w[0]; if (v == hits[i].last) continue;
