@@ -1,0 +1,20 @@
+name: plugin
+on: [push, workflow_dispatch]
+jobs:
+  wiiu-plugin:
+    runs-on: ubuntu-latest
+    container: ghcr.io/wiiu-env/devkitppc:20260225
+    steps:
+      - uses: actions/checkout@v5
+      - name: Installer WUPS
+        run: |
+          git clone https://github.com/wiiu-env/WiiUPluginSystem /tmp/wups
+          cd /tmp/wups && git checkout 0e26d9fd2d9db6c356c973a1a79000757802d883 && make
+          mkdir -p $DEVKITPRO/wups && cp -r lib include share $DEVKITPRO/wups
+      - name: Compilation
+        run: |
+          make -C plugin 2>build.log || { cat build.log; grep -E "error|undefined" build.log | head -8 | while read -r l; do echo "::error::$l"; done; exit 1; }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: plugin
+          path: plugin/botwmp_vie.wps
