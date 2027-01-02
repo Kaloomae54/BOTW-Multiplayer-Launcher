@@ -174,7 +174,7 @@ static uint32_t readAnimation(int n) {
     if (v != anims[i].last) { anims[i].last = v; ++anims[i].changes; if (v == first[i]) ++anims[i].returns; }
     if (anims[i].returns > 0 && (best < 0 || anims[i].returns > anims[best].returns)) best = i;
   }
-  return best < 0 ? 0 : anims[best].last;
+  return best >= 0 ? anims[best].last : (n > 0 && first[0] == 0x8AB9466F ? anims[0].last : 0);
 }
 static bool readPosition(int np, float* f, float* rot) {
   const int off[4] = {-0x30, -0x40, -0x50, 0x10};   // orientation (Actor.h des sources MilkBar)
