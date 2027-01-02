@@ -16,7 +16,7 @@
 
 WUPS_PLUGIN_NAME("BOTWMP test vie");
 WUPS_PLUGIN_DESCRIPTION("Cherche la vie de Link et l'ecrit sur la carte SD");
-WUPS_PLUGIN_VERSION("0.8");
+WUPS_PLUGIN_VERSION("0.9");
 WUPS_PLUGIN_AUTHOR("BOTWMP");
 WUPS_PLUGIN_LICENSE("Test prive");
 WUPS_USE_WUT_DEVOPTAB();
@@ -36,6 +36,12 @@ static const int PSIG[46] = {0xFF,0xFF,0xFF,0xF1,-1,-1,-1,-1,0x80,0,-1,-1,0x11,-
 static int posScore(const unsigned char* p) { int n = 0; for (int i = 0; i < 46; ++i) if (PSIG[i] >= 0 && p[i] == PSIG[i]) ++n; return n; }
 static int posMax() { int n = 0; for (int v : PSIG) if (v >= 0) ++n; return n; }
 static bool posAnchor(const uint32_t* w) { return w[5] == 1 && w[6] == 1; }   // octets 20 à 27
+// Animation : deux signatures des sources MilkBar (CharacterClasses.cpp). Renvoie le type (1, 2) ou 0.
+static int animType(const uint32_t* w) {
+  if (w[0] == 0x103C71E4 && (w[1] & 0xFFFF) == 0x3684) return 1;   // animation = w[2]
+  if (w[0] == 0x8AB9466F && (w[1] & 0x00FFFF00) == 0) return 2;    // animation = w[0] (valeur a l'arret)
+  return 0;
+}
 //MATCH-END
 
 #define DIR_ "fs:/vol/external01/wiiu/botwmp"
@@ -89,7 +95,8 @@ static int scanPosition() {
     }
     if ((page & 0xFFFFF) == 0) OSSleepTicks(OSMillisecondsToTicks(1));
   }
-  if (n == 0) for (auto& b : best) if (b.p) dump(b.p, b.score);
+  static bool dumped = false;
+  if (n == 0 && !dumped) { for (auto& b : best) if (b.p) { dump(b.p, b.score); dumped = true; } }
   return n;
 }
 static int logged = 0;
@@ -115,47 +122,80 @@ static int openLink() {
   note(s < 0 ? "reseau indisponible : pas d'envoi" : "envoi vers le PC active");
   return s;
 }
+struct Anim { const uint32_t* w; uint32_t last; int changes, returns; };
+static Anim anims[48];
+static int scanAnimation() {   // a lancer quand Link est immobile
+  const uint32_t PAGE = 0x20000; int n = 0, per[3] = {0, 0, 0};
+  for (uint32_t page = 0x10000000; page < 0x50000000 && !stop; page += PAGE) {
+    if (!OSIsAddressValid(page) || !OSIsAddressValid(page + PAGE - 4)) continue;
+    const uint32_t* w = (const uint32_t*)(uintptr_t)page;
+    for (uint32_t i = 0; i < PAGE / 4 - 2; ++i) {
+      int t = animType(w + i);
+      if (t && per[t] < 24) { const uint32_t* v = w + i + (t == 1 ? 2 : 0); anims[n++] = {v, *v, 0, 0}; ++per[t]; }
+    }
+    if ((page & 0xFFFFF) == 0) OSSleepTicks(OSMillisecondsToTicks(1));
+  }
+  return n;
+}
+// Animation a envoyer : l'emplacement qui change et revient le plus souvent a sa valeur de depart
+static uint32_t readAnimation(int n) {
+  static uint32_t first[48]; static const uint32_t* owner[48];
+  int best = -1;
+  for (int i = 0; i < n; ++i) {
+    uint32_t v = *(const volatile uint32_t*)anims[i].w;
+    if (owner[i] != anims[i].w) { owner[i] = anims[i].w; first[i] = anims[i].last; }
+    if (v != anims[i].last) { anims[i].last = v; ++anims[i].changes; if (v == first[i]) ++anims[i].returns; }
+    if (anims[i].returns > 0 && (best < 0 || anims[i].returns > anims[best].returns)) best = i;
+  }
+  return best < 0 ? 0 : anims[best].last;
+}
+static bool readPosition(int np, float* f, float* rot) {
+  const int off[4] = {-0x30, -0x40, -0x50, 0x10};   // orientation (Actor.h des sources MilkBar)
+  for (int i = 0; i < np; ++i) {
+    if (posScore(pos[i].p) != posMax()) continue;
+    memcpy(f, pos[i].p + 0xD4, 12);
+    if (f[0] == 0 && f[1] == 0 && f[2] == 0) continue;
+    for (int k = 0; k < 4; ++k) memcpy(rot + 4 * k, pos[i].p + 0xD4 + off[k], 16);
+    return true;
+  }
+  return false;
+}
 static int worker(int, const char**) {
   mkdir(DIR_, 0777);
-  note("--- jeu lance (v0.8) ---"); logged = 0;
+  note("--- jeu lance (v0.9) ---");
   nap(60000);
-  char line[420]; int n = 0, age = 600, np = 0, tries = 0, tick = 0, hp = -1;
   int link = openLink(); bool sendError = false;
+  char line[420]; int n = 0, np = 0, na = 0;
+  int64_t lastGood = 0, nextPos = 0, nextLife = 0, nextAnim = 0, nextLog = 0;
+  uint32_t shown = 0; int logs = 0;
   while (!stop) {
-    if (age >= 600 || (n == 0 && age >= 100)) {   // environ toutes les 2 min (20 s si rien)
-      int found = scan();
-      if (found != n) { snprintf(line, sizeof line, "recherche : %d structure(s)", found); note(line); }
-      n = found; age = 0;
+    int64_t now = OSTicksToMilliseconds(OSGetSystemTime());
+    // Les recherches bloquent l'envoi : on ne les fait que si une donnee manque
+    float f[3], rot[16];
+    bool ok = readPosition(np, f, rot);
+    if (ok) lastGood = now;
+    if (!ok && now - lastGood > 5000 && now >= nextPos) {
+      np = scanPosition(); snprintf(line, sizeof line, "position : %d correspondance(s)", np); note(line);
+      nextPos = OSTicksToMilliseconds(OSGetSystemTime()) + 20000; continue;
     }
-    if (np == 0 && tries < 3) {
-      np = scanPosition(); ++tries; snprintf(line, sizeof line, "position : %d correspondance(s)", np); note(line);
+    int hp = -1;
+    for (int i = 0; i < n; ++i) if (isType(hits[i].w, hits[i].type) && (hp < 0 || hits[i].type == 2)) hp = (int)hits[i].w[0];
+    if (ok && hp < 0 && now >= nextLife) {
+      n = scan(); snprintf(line, sizeof line, "vie : %d structure(s)", n); note(line);
+      nextLife = OSTicksToMilliseconds(OSGetSystemTime()) + 120000; continue;
     }
-    if (tick % 10 == 0) followPosition(np);
-    hp = -1;
-    for (int i = n - 1; i >= 0; --i) {   // la structure C, trouvee en premier, est prioritaire
-      if (!isType(hits[i].w, hits[i].type)) continue;
-      int32_t v = (int32_t)hits[i].w[0];
-      if (hp < 0 || hits[i].type == 2) hp = v;
-      if (v == hits[i].last) continue;
-      hits[i].last = v;
-      snprintf(line, sizeof line, "type %c : vie = %d", 'A' + hits[i].type, (int)v); note(line);
+    if (ok && na == 0 && now >= nextAnim) {
+      na = scanAnimation(); snprintf(line, sizeof line, "animation : %d emplacement(s)", na); note(line);
+      nextAnim = OSTicksToMilliseconds(OSGetSystemTime()) + 120000; continue;
     }
-    for (int i = 0; i < np && link >= 0; ++i) {
-      if (posScore(pos[i].p) != posMax()) continue;
-      float f[3]; memcpy(f, pos[i].p + 0xD4, 12);
-      if (f[0] == 0 && f[1] == 0 && f[2] == 0) continue;
-      int len = snprintf(line, sizeof line, "BOTWMP2 %d %.2f %.2f %.2f", hp, f[0], f[1], f[2]);
-      // orientation : 4 groupes de 4 valeurs autour de la position (Actor.h des sources MilkBar)
-      const int off[4] = {-0x30, -0x40, -0x50, 0x10};
-      for (int k = 0; k < 4; ++k) {
-        float r[4]; memcpy(r, pos[i].p + 0xD4 + off[k], 16);
-        for (int j = 0; j < 4 && len < (int)sizeof line; ++j) len += snprintf(line + len, sizeof line - len, " %.5g", r[j]);
-      }
-      if (len >= (int)sizeof line) break;
-      if (sendto(link, line, len, 0, (const sockaddr*)&pc, sizeof pc) != len && !sendError) { sendError = true; note("echec d'envoi"); }
-      break;
+    uint32_t anim = readAnimation(na);
+    if (anim != shown && now >= nextLog && logs < 100) { shown = anim; ++logs; nextLog = now + 1000; snprintf(line, sizeof line, "animation = %08X", (unsigned)anim); note(line); }
+    if (ok && link >= 0) {
+      int len = snprintf(line, sizeof line, "BOTWMP3 %d %u %.2f %.2f %.2f", hp, (unsigned)anim, f[0], f[1], f[2]);
+      for (int j = 0; j < 16 && len < (int)sizeof line; ++j) len += snprintf(line + len, sizeof line - len, " %.5g", rot[j]);
+      if (len < (int)sizeof line && sendto(link, line, len, 0, (const sockaddr*)&pc, sizeof pc) != len && !sendError) { sendError = true; note("echec d'envoi"); }
     }
-    nap(200); ++age; ++tick;
+    OSSleepTicks(OSMillisecondsToTicks(33));   // environ 30 envois par seconde
   }
   if (link >= 0) close(link);
   return 0;
