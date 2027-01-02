@@ -9,10 +9,14 @@
 #include <cstdint>
 #include <cstring>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
 
 WUPS_PLUGIN_NAME("BOTWMP test vie");
 WUPS_PLUGIN_DESCRIPTION("Cherche la vie de Link et l'ecrit sur la carte SD");
-WUPS_PLUGIN_VERSION("0.6");
+WUPS_PLUGIN_VERSION("0.7");
 WUPS_PLUGIN_AUTHOR("BOTWMP");
 WUPS_PLUGIN_LICENSE("Test prive");
 WUPS_USE_WUT_DEVOPTAB();
@@ -46,7 +50,7 @@ static void note(const char* text) {
   FILE* f = fopen(DIR_ "/vie.txt", "a"); if (!f) return;
   fputs(text, f); fputc('\n', f); fclose(f);
 }
-static void pause(int ms) { while (ms > 0 && !stop) { OSSleepTicks(OSMillisecondsToTicks(100)); ms -= 100; } }
+static void nap(int ms) { while (ms > 0 && !stop) { OSSleepTicks(OSMillisecondsToTicks(100)); ms -= 100; } }
 static int scan() {
   const uint32_t PAGE = 0x20000; int n = 0, per[3] = {0, 0, 0};
   for (uint32_t page = 0x10000000; page < 0x50000000 && !stop; page += PAGE) {
@@ -100,30 +104,53 @@ static void followPosition(int n) {
     snprintf(line, sizeof line, "position %d %08X : x=%.1f y=%.1f z=%.1f", i + 1, (unsigned)(uintptr_t)pos[i].p, f[0], f[1], f[2]); note(line);
   }
 }
+// Envoi UDP vers le PC dont l'adresse est dans pc.txt (port 5052)
+static sockaddr_in pc;
+static int openLink() {
+  char ip[32] = {0}; FILE* f = fopen(DIR_ "/pc.txt", "r");
+  if (f) { if (fscanf(f, "%31s", ip) != 1) ip[0] = 0; fclose(f); }
+  memset(&pc, 0, sizeof pc); pc.sin_family = AF_INET; pc.sin_port = htons(5052);
+  if (!inet_aton(ip, &pc.sin_addr)) { note("pc.txt absent ou adresse invalide : pas d'envoi"); return -1; }
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  note(s < 0 ? "reseau indisponible : pas d'envoi" : "envoi vers le PC active");
+  return s;
+}
 static int worker(int, const char**) {
   mkdir(DIR_, 0777);
-  note("--- jeu lance (v0.6) ---"); logged = 0;
-  pause(60000);
-  char line[128]; int n = 0, age = 0, np = 0, tries = 0;
+  note("--- jeu lance (v0.7) ---"); logged = 0;
+  nap(60000);
+  char line[128]; int n = 0, age = 600, np = 0, tries = 0, tick = 0, hp = -1;
+  int link = openLink(); bool sendError = false;
   while (!stop) {
-    if (n == 0 || age >= 60) {   // nouvelle recherche si rien trouve, ou toutes les 2 minutes
+    if (age >= 600 || (n == 0 && age >= 100)) {   // environ toutes les 2 min (20 s si rien)
       int found = scan();
-      if (found != n || n == 0) { snprintf(line, sizeof line, "recherche : %d structure(s)", found); note(line); }
+      if (found != n) { snprintf(line, sizeof line, "recherche : %d structure(s)", found); note(line); }
       n = found; age = 0;
-      if (n == 0 && np == 0 && tries >= 3) { pause(20000); continue; }
     }
-    if (np == 0 && tries < 3) {   // la recherche de position est tentée 3 fois au plus
+    if (np == 0 && tries < 3) {
       np = scanPosition(); ++tries; snprintf(line, sizeof line, "position : %d correspondance(s)", np); note(line);
     }
-    followPosition(np);
-    for (int i = 0; i < n; ++i) {
+    if (tick % 10 == 0) followPosition(np);
+    hp = -1;
+    for (int i = n - 1; i >= 0; --i) {   // la structure C, trouvee en premier, est prioritaire
       if (!isType(hits[i].w, hits[i].type)) continue;
-      int32_t v = (int32_t)hits[i].w[0]; if (v == hits[i].last) continue;
+      int32_t v = (int32_t)hits[i].w[0];
+      if (hp < 0 || hits[i].type == 2) hp = v;
+      if (v == hits[i].last) continue;
       hits[i].last = v;
-      snprintf(line, sizeof line, "type %c  %08X : vie = %d", 'A' + hits[i].type, (unsigned)(uintptr_t)hits[i].w, (int)v); note(line);
+      snprintf(line, sizeof line, "type %c : vie = %d", 'A' + hits[i].type, (int)v); note(line);
     }
-    pause(2000); ++age;
+    for (int i = 0; i < np && link >= 0; ++i) {
+      if (posScore(pos[i].p) != posMax()) continue;
+      float f[3]; memcpy(f, pos[i].p + 0xD4, 12);
+      if (f[0] == 0 && f[1] == 0 && f[2] == 0) continue;
+      int len = snprintf(line, sizeof line, "BOTWMP1 %d %.2f %.2f %.2f", hp, f[0], f[1], f[2]);
+      if (sendto(link, line, len, 0, (const sockaddr*)&pc, sizeof pc) != len && !sendError) { sendError = true; note("echec d'envoi"); }
+      break;
+    }
+    nap(200); ++age; ++tick;
   }
+  if (link >= 0) close(link);
   return 0;
 }
 ON_APPLICATION_START() {
