@@ -16,7 +16,7 @@
 
 WUPS_PLUGIN_NAME("BOTWMP test vie");
 WUPS_PLUGIN_DESCRIPTION("Cherche la vie de Link et l'ecrit sur la carte SD");
-WUPS_PLUGIN_VERSION("0.7");
+WUPS_PLUGIN_VERSION("0.8");
 WUPS_PLUGIN_AUTHOR("BOTWMP");
 WUPS_PLUGIN_LICENSE("Test prive");
 WUPS_USE_WUT_DEVOPTAB();
@@ -117,9 +117,9 @@ static int openLink() {
 }
 static int worker(int, const char**) {
   mkdir(DIR_, 0777);
-  note("--- jeu lance (v0.7) ---"); logged = 0;
+  note("--- jeu lance (v0.8) ---"); logged = 0;
   nap(60000);
-  char line[128]; int n = 0, age = 600, np = 0, tries = 0, tick = 0, hp = -1;
+  char line[420]; int n = 0, age = 600, np = 0, tries = 0, tick = 0, hp = -1;
   int link = openLink(); bool sendError = false;
   while (!stop) {
     if (age >= 600 || (n == 0 && age >= 100)) {   // environ toutes les 2 min (20 s si rien)
@@ -144,7 +144,14 @@ static int worker(int, const char**) {
       if (posScore(pos[i].p) != posMax()) continue;
       float f[3]; memcpy(f, pos[i].p + 0xD4, 12);
       if (f[0] == 0 && f[1] == 0 && f[2] == 0) continue;
-      int len = snprintf(line, sizeof line, "BOTWMP1 %d %.2f %.2f %.2f", hp, f[0], f[1], f[2]);
+      int len = snprintf(line, sizeof line, "BOTWMP2 %d %.2f %.2f %.2f", hp, f[0], f[1], f[2]);
+      // orientation : 4 groupes de 4 valeurs autour de la position (Actor.h des sources MilkBar)
+      const int off[4] = {-0x30, -0x40, -0x50, 0x10};
+      for (int k = 0; k < 4; ++k) {
+        float r[4]; memcpy(r, pos[i].p + 0xD4 + off[k], 16);
+        for (int j = 0; j < 4 && len < (int)sizeof line; ++j) len += snprintf(line + len, sizeof line - len, " %.5g", r[j]);
+      }
+      if (len >= (int)sizeof line) break;
       if (sendto(link, line, len, 0, (const sockaddr*)&pc, sizeof pc) != len && !sendError) { sendError = true; note("echec d'envoi"); }
       break;
     }
