@@ -16,7 +16,7 @@
 
 WUPS_PLUGIN_NAME("BOTWMP test vie");
 WUPS_PLUGIN_DESCRIPTION("Cherche la vie de Link et l'ecrit sur la carte SD");
-WUPS_PLUGIN_VERSION("0.9");
+WUPS_PLUGIN_VERSION("0.10");
 WUPS_PLUGIN_AUTHOR("BOTWMP");
 WUPS_PLUGIN_LICENSE("Test prive");
 WUPS_USE_WUT_DEVOPTAB();
@@ -39,7 +39,11 @@ static bool posAnchor(const uint32_t* w) { return w[5] == 1 && w[6] == 1; }   //
 // Animation : deux signatures des sources MilkBar (CharacterClasses.cpp). Renvoie le type (1, 2) ou 0.
 static int animType(const uint32_t* w) {
   if (w[0] == 0x103C71E4 && (w[1] & 0xFFFF) == 0x3684) return 1;   // animation = w[2]
-  if (w[0] == 0x8AB9466F && (w[1] & 0x00FFFF00) == 0) return 2;    // animation = w[0] (valeur a l'arret)
+  if (w[0] == 0x8AB9466F) return 2;    // animation = w[0] (valeur a l'arret)
+  return 0;
+}
+static int shifted(const uint32_t* w) {
+  for (int k = 1; k < 4; ++k) if (((w[0] << (8 * k)) | (w[1] >> (32 - 8 * k))) == 0x8AB9466F) return k;
   return 0;
 }
 //MATCH-END
@@ -124,18 +128,41 @@ static int openLink() {
 }
 struct Anim { const uint32_t* w; uint32_t last; int changes, returns; };
 static Anim anims[48];
+static void context(const char* what, const uint32_t* w) {
+  char line[200]; int len = snprintf(line, sizeof line, "%s %08X :", what, (unsigned)(uintptr_t)w);
+  if (OSIsAddressValid((uintptr_t)w - 16) && OSIsAddressValid((uintptr_t)w + 16))
+    for (int o = -4; o <= 4; ++o) len += snprintf(line + len, sizeof line - len, " %08X", (unsigned)w[o]);
+  note(line);
+}
 static int scanAnimation() {   // a lancer quand Link est immobile
-  const uint32_t PAGE = 0x20000; int n = 0, per[3] = {0, 0, 0};
+  const uint32_t PAGE = 0x20000; int n = 0, per[3] = {0, 0, 0}, odd = 0;
   for (uint32_t page = 0x10000000; page < 0x50000000 && !stop; page += PAGE) {
     if (!OSIsAddressValid(page) || !OSIsAddressValid(page + PAGE - 4)) continue;
     const uint32_t* w = (const uint32_t*)(uintptr_t)page;
     for (uint32_t i = 0; i < PAGE / 4 - 2; ++i) {
       int t = animType(w + i);
-      if (t && per[t] < 24) { const uint32_t* v = w + i + (t == 1 ? 2 : 0); anims[n++] = {v, *v, 0, 0}; ++per[t]; }
+      if (t && per[t] < (t == 1 ? 8 : 40) && n < 48) {
+        const uint32_t* v = w + i + (t == 1 ? 2 : 0); anims[n++] = {v, *v, 0, 0}; ++per[t];
+        if (per[t] <= 8) context(t == 1 ? "sig1" : "arret", w + i);
+      }
+      int k = shifted(w + i);
+      if (k && ++odd <= 6) context("decale", w + i);
     }
     if ((page & 0xFFFFF) == 0) OSSleepTicks(OSMillisecondsToTicks(1));
   }
+  char line[96]; snprintf(line, sizeof line, "trouves : sig1=%d arret=%d decales=%d", per[1], per[2], odd); note(line);
   return n;
+}
+static int changeLogs = 0;
+static void logChanges(int n) {   // chaque changement d'un emplacement suivi
+  static uint32_t seen[48]; static const uint32_t* owner[48];
+  for (int i = 0; i < n && changeLogs < 200; ++i) {
+    uint32_t v = *(const volatile uint32_t*)anims[i].w;
+    if (owner[i] != anims[i].w) { owner[i] = anims[i].w; seen[i] = anims[i].last; }
+    if (v == seen[i]) continue;
+    seen[i] = v; ++changeLogs; char line[96];
+    snprintf(line, sizeof line, "change %08X -> %08X", (unsigned)(uintptr_t)anims[i].w, (unsigned)v); note(line);
+  }
 }
 // Animation a envoyer : l'emplacement qui change et revient le plus souvent a sa valeur de depart
 static uint32_t readAnimation(int n) {
@@ -162,7 +189,7 @@ static bool readPosition(int np, float* f, float* rot) {
 }
 static int worker(int, const char**) {
   mkdir(DIR_, 0777);
-  note("--- jeu lance (v0.9) ---");
+  note("--- jeu lance (v0.10) ---");
   nap(60000);
   int link = openLink(); bool sendError = false;
   char line[420]; int n = 0, np = 0, na = 0;
@@ -188,6 +215,7 @@ static int worker(int, const char**) {
       na = scanAnimation(); snprintf(line, sizeof line, "animation : %d emplacement(s)", na); note(line);
       nextAnim = OSTicksToMilliseconds(OSGetSystemTime()) + 120000; continue;
     }
+    logChanges(na);
     uint32_t anim = readAnimation(na);
     if (anim != shown && now >= nextLog && logs < 100) { shown = anim; ++logs; nextLog = now + 1000; snprintf(line, sizeof line, "animation = %08X", (unsigned)anim); note(line); }
     if (ok && link >= 0) {
