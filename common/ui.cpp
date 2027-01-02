@@ -6,14 +6,23 @@
 #include <atomic>
 #include <cstdlib>
 #include <ctime>
+#include <map>
 #include <functional>
 #include <thread>
 using namespace bm; using plat::Key;
 static SDL_Renderer* R; static TTF_Font *F, *H;
+static std::map<std::string, std::pair<SDL_Texture*, SDL_Point>> cache;
 static void text(const std::string& s, int x, int y, SDL_Color c = {232, 224, 200, 255}, TTF_Font* f = nullptr) {
-  if (s.empty()) return; SDL_Surface* u = TTF_RenderUTF8_Blended(f ? f : F, s.c_str(), c); if (!u) return;
-  SDL_Texture* t = SDL_CreateTextureFromSurface(R, u); SDL_Rect r{x, y, std::min(u->w, 1250 - x), u->h}, src{0, 0, r.w, r.h};
-  SDL_RenderCopy(R, t, &src, &r); SDL_DestroyTexture(t); SDL_FreeSurface(u);
+  if (s.empty()) return; if (!f) f = F;
+  std::string k = s + '\n' + std::to_string((c.r << 16) | (c.g << 8) | c.b) + (f == H ? "H" : "F");
+  auto it = cache.find(k);
+  if (it == cache.end()) {
+    if (cache.size() > 400) { for (auto& e : cache) SDL_DestroyTexture(e.second.first); cache.clear(); }
+    SDL_Surface* u = TTF_RenderUTF8_Blended(f, s.c_str(), c); if (!u) return;
+    it = cache.emplace(k, std::make_pair(SDL_CreateTextureFromSurface(R, u), SDL_Point{u->w, u->h})).first; SDL_FreeSurface(u);
+  }
+  SDL_Rect r{x, y, std::min(it->second.second.x, 1250 - x), it->second.second.y}, src{0, 0, r.w, r.h};
+  SDL_RenderCopy(R, it->second.first, &src, &r);
 }
 static void box(int x, int y, int w, int h, int r, int g, int b) { SDL_Rect q{x, y, w, h}; SDL_SetRenderDrawColor(R, r, g, b, 255); SDL_RenderFillRect(R, &q); }
 struct Row { std::string label; std::function<void()> a, x, y, fav; };
@@ -47,6 +56,8 @@ int main(int, char**) {
   int tab = 0, sel = 0, confirm = -1; bool run = true; const char* tabs[] = {"Accueil", "Profils", "Serveurs", "Mods", "Paramètres"};
   ModManager mm{dir, plat::modTarget(c.region), plat::modPlatform()}; std::vector<Mod> mods = mm.scan();
   const char* regions[] = {"JPN", "USA", "EUR"};
+  Key held = plat::NONE; int heldButton = -1; SDL_Scancode heldCode = SDL_SCANCODE_UNKNOWN; Uint32 nextRepeat = 0;
+  SDL_Joystick* pad = SDL_JoystickFromInstanceID(0); if (!pad) pad = SDL_JoystickOpen(0);
   while (run) {
     if (!busy && !resultFor.empty()) { if (worker.joinable()) worker.join(); st = result; stFor = resultFor; resultFor.clear();
       if (st.online && st.passwordOk) { for (auto& s : c.servers) if (idOf(s) == stFor) s.used = (long)time(nullptr); save(); } }
@@ -84,14 +95,27 @@ int main(int, char**) {
     }
     sel = std::max(0, std::min(sel, (int)rows.size() - 1));
     SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_QUIT) run = false;
-      Key k = plat::key(e); if (k == plat::NONE) continue;
+    for (;;) {
+      Key k = plat::NONE;
+      if (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT) run = false;
+        if (e.type == SDL_KEYDOWN && e.key.repeat) continue;
+        k = plat::key(e); if (k == plat::NONE) continue;
+        if (k >= plat::UP && k <= plat::RIGHT) { held = k; nextRepeat = SDL_GetTicks() + 280;
+          heldButton = e.type == SDL_JOYBUTTONDOWN ? e.jbutton.button : -1; heldCode = e.type == SDL_KEYDOWN ? e.key.keysym.scancode : SDL_SCANCODE_UNKNOWN; }
+      } else {
+        bool down = heldButton >= 0 ? pad && SDL_JoystickGetButton(pad, heldButton) : SDL_GetKeyboardState(nullptr)[heldCode];
+        if (held == plat::NONE || !down) { held = plat::NONE; break; }
+        if (!typing && (held == plat::LEFT || held == plat::RIGHT)) break;   // pas de défilement rapide des onglets
+        if (!SDL_TICKS_PASSED(SDL_GetTicks(), nextRepeat)) break;
+        k = held; nextRepeat = SDL_GetTicks() + 70;
+      }
       if (typing) {
         if (k == plat::UP) ky = (ky + 5) % 6; if (k == plat::DOWN) ky = (ky + 1) % 6;
         if (k == plat::LEFT) kx = (kx + 12) % 13; if (k == plat::RIGHT) kx = (kx + 1) % 13;
         if (k == plat::A && kb.size() < (kbTitle[0] == 'P' && kbTitle[1] == 's' ? 18u : 120u)) kb += keys[ky][kx];
-        if (k == plat::B && !kb.empty()) kb.pop_back(); if (k == plat::MINUS) typing = false;
+        if (k == plat::B && !kb.empty()) kb.pop_back();
+        if (k == plat::Y && kb.size() < (kbTitle.compare(0, 2, "Ps") ? 120u : 18u)) kb += '.'; if (k == plat::MINUS) typing = false;
         if (k == plat::PLUS) { typing = false; auto f = done; f(kb); }
         break;
       }
@@ -124,7 +148,7 @@ int main(int, char**) {
     text(std::string(tab == 2 ? "A Choisir et vérifier   X Modifier   Y Supprimer   - Favori" : help[tab]) + "   ←/→ Onglets   + Quitter", 40, 682, {160, 160, 145, 255});
     if (typing) { box(160, 130, 960, 520, 34, 52, 52); text(kbTitle, 190, 145); box(190, 190, 900, 50, 12, 20, 22); text(kb + "_", 205, 197);
       for (int y = 0; y < 6; ++y) for (int x = 0; x < 13; ++x) { box(190 + x * 69, 262 + y * 56, 62, 48, x == kx && y == ky ? 190 : 50, x == kx && y == ky ? 160 : 74, x == kx && y == ky ? 90 : 70); text(y == 5 && x == 0 ? "␣" : std::string(1, keys[y][x]), 210 + x * 69, 270 + y * 56); }
-      text("A Saisir   B Effacer   + Valider   - Annuler", 190, 608); }
+      text("A Saisir   B Effacer   Y Point   + Valider   - Annuler   (maintenir pour défiler)", 190, 608); }
     SDL_RenderPresent(R); SDL_Delay(8);
     if (getenv("BM_SHOT")) { SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, 1280, 720, 32, SDL_PIXELFORMAT_ARGB8888); SDL_RenderReadPixels(R, nullptr, s->format->format, s->pixels, s->pitch); SDL_SaveBMP(s, getenv("BM_SHOT")); SDL_FreeSurface(s); run = false; }
   }
