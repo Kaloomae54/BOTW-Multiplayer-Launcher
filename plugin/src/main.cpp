@@ -12,7 +12,7 @@
 
 WUPS_PLUGIN_NAME("BOTWMP test vie");
 WUPS_PLUGIN_DESCRIPTION("Cherche la vie de Link et l'ecrit sur la carte SD");
-WUPS_PLUGIN_VERSION("0.5");
+WUPS_PLUGIN_VERSION("0.6");
 WUPS_PLUGIN_AUTHOR("BOTWMP");
 WUPS_PLUGIN_LICENSE("Test prive");
 WUPS_USE_WUT_DEVOPTAB();
@@ -27,7 +27,8 @@ static bool isType(const uint32_t* w, int t) {
   return w[3] == 0x1079A6C8 && w[-1] == 0x0000FFFF && w[-3] == 0x0001869F;
 }
 // Signature de position : CharacterClasses.cpp (MilkBarModding/MilkBarLauncher). Position = +0xD4
-static const int PSIG[46] = {0xFF,0xFF,0xFF,0xF1,0x3F,-1,-1,-1,0x80,0,-1,-1,0x11,-1,-1,-1,0x10,0xDF,-1,-1,0,0,0,1,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x3F,0x80};
+// Octets 4, 16, 17 et 29 adaptés aux relevés sur Wii U (v208)
+static const int PSIG[46] = {0xFF,0xFF,0xFF,0xF1,-1,-1,-1,-1,0x80,0,-1,-1,0x11,-1,-1,-1,0x11,0x6E,-1,-1,0,0,0,1,0,0,0,1,1,-1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x3F,0x80};
 static int posScore(const unsigned char* p) { int n = 0; for (int i = 0; i < 46; ++i) if (PSIG[i] >= 0 && p[i] == PSIG[i]) ++n; return n; }
 static int posMax() { int n = 0; for (int v : PSIG) if (v >= 0) ++n; return n; }
 static bool posAnchor(const uint32_t* w) { return w[5] == 1 && w[6] == 1; }   // octets 20 à 27
@@ -101,7 +102,7 @@ static void followPosition(int n) {
 }
 static int worker(int, const char**) {
   mkdir(DIR_, 0777);
-  note("--- jeu lance (v0.5) ---"); logged = 0;
+  note("--- jeu lance (v0.6) ---"); logged = 0;
   pause(60000);
   char line[128]; int n = 0, age = 0, np = 0, tries = 0;
   while (!stop) {
